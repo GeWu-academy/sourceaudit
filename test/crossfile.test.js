@@ -135,3 +135,49 @@ test('incomplete loopback denylist rule covers Python and Go while sparing harde
   const goSafe = "package main\nfunc isBlocked(host string) bool {\n  ip := net.ParseIP(host)\n  if ip != nil && ip.IsLoopback() { return true }\n  switch host {\n  case \"localhost\", \"127.0.0.1\":\n    return true\n  }\n  return false\n}\n";
   assert.equal(scanCode(goSafe, { lang: 'go', lowconf: false }).findings.filter(f => f.rule === 'sourceaudit-guard-audit').length, 0);
 });
+
+test('cross-file symbol binding prevents safe-import/local-shadow FPs and resolves import aliases and common names', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sourceaudit-symbind-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  // 1. High FP regression: only imports safeHelper, calls local safe runShell -> must NOT link to mod.js's dangerous runShell.
+  fs.writeFileSync(path.join(dir, 'mod.js'), "export function safeHelper(x) { return String(x); }\nexport function runShell(cmd) { return exec(cmd); }\n");
+  fs.writeFileSync(path.join(dir, 'fp_entry.js'), "import { safeHelper } from './mod.js';\nfunction runShell(x) { return x.trim(); }\nexport function api(req) { safeHelper(req.query.a); return runShell(req.query.b); }\n");
+
+  // 2. Alias import FN regression: import { runShell as launch } -> launch(cmd) MUST trace to mod.js#runShell.
+  fs.writeFileSync(path.join(dir, 'alias_entry.js'), "import { runShell as launch } from './mod.js';\nexport function api(req) { launch(req.query.cmd); }\n");
+
+  // 2b. CommonJS alias & Python alias & default import
+  fs.writeFileSync(path.join(dir, 'cjs_entry.js'), "const { runShell: execAlias } = require('./mod.js');\nfunction api(req) { execAlias(req.body.cmd); }\n");
+  fs.writeFileSync(path.join(dir, 'def_sink.js'), "export default function doExec(cmd) { return exec(cmd); }\n");
+  fs.writeFileSync(path.join(dir, 'def_entry.js'), "import myExec from './def_sink.js';\nfunction api(req) { myExec(req.query.cmd); }\n");
+  fs.writeFileSync(path.join(dir, 'py_mod.py'), "def run_cmd(c):\n    import os\n    os.system(c)\n");
+  fs.writeFileSync(path.join(dir, 'py_alias_entry.py'), "from py_mod import run_cmd as launch\ndef route():\n    launch(request.args.get('c'))\n");
+
+  // 3. Common function names (run / handle) MUST be traced when explicitly imported.
+  fs.writeFileSync(path.join(dir, 'common_sink.js'), "export function run(cmd) { return exec(cmd); }\nexport function handle(cmd) { return exec(cmd); }\n");
+  fs.writeFileSync(path.join(dir, 'common_entry.js'), "import { run, handle } from './common_sink.js';\nexport function ep(req) { run(req.query.a); handle(req.query.b); }\n");
+
+  // 4. PHP unrelated prepare() on subsequent line MUST NOT suppress mysqli_query($db, $q).
+  fs.writeFileSync(path.join(dir, 'php_sink.php'), "<?php\nfunction run_sql($db, $q) {\n  $res = mysqli_query($db, $q);\n  $other = $db->prepare('SELECT 1');\n  return $res;\n}\n");
+  fs.writeFileSync(path.join(dir, 'php_entry.php'), "<?php\nrequire_once 'php_sink.php';\n$q = $_GET['q'];\nrun_sql($db, $q);\n");
+  // PHP local-shadowing regression: local run_sql must shadow php_sink.php
+  fs.writeFileSync(path.join(dir, 'php_shadow.php'), "<?php\nfunction run_sql($db, $q) { return strlen($q); }\n$q = $_GET['q'];\nrun_sql($db, $q);\n");
+  // PHP actual inline sanitization MUST still suppress
+  fs.writeFileSync(path.join(dir, 'php_safe.php'), "<?php\nfunction safe_sql($db, $q) {\n  $n = intval($q);\n  return mysqli_query($db, \"SELECT * FROM t WHERE id=\" . $n);\n}\n");
+  fs.writeFileSync(path.join(dir, 'php_safe_entry.php'), "<?php\nrequire_once 'php_safe.php';\n$q = $_GET['q'];\nsafe_sql($db, $q);\n");
+
+  const report = await scanPaths([dir]);
+  const cross = report.findings.filter(f => f.rule === 'sourceaudit-crossfile');
+
+  assert.ok(!cross.some(f => f.source.file === 'fp_entry.js'), 'safe-only import must not link local runShell to mod.js');
+  assert.ok(cross.some(f => f.file === 'mod.js' && f.source.file === 'alias_entry.js' && f.cat === 'rce'));
+  assert.ok(cross.some(f => f.file === 'mod.js' && f.source.file === 'cjs_entry.js' && f.cat === 'rce'));
+  assert.ok(cross.some(f => f.file === 'def_sink.js' && f.source.file === 'def_entry.js' && f.cat === 'rce'));
+  assert.ok(cross.some(f => f.file === 'py_mod.py' && f.source.file === 'py_alias_entry.py' && f.cat === 'rce'));
+  assert.ok(cross.some(f => f.file === 'common_sink.js' && f.line === 1 && f.source.file === 'common_entry.js' && f.cat === 'rce'));
+  assert.ok(cross.some(f => f.file === 'common_sink.js' && f.line === 2 && f.source.file === 'common_entry.js' && f.cat === 'rce'));
+  assert.ok(cross.some(f => f.file === 'php_sink.php' && f.line === 3 && f.source.file === 'php_entry.php' && f.cat === 'sqli'));
+  assert.ok(!cross.some(f => f.source.file === 'php_shadow.php'), 'local PHP function must shadow same-dir helper');
+  assert.ok(!cross.some(f => f.file === 'php_safe.php'), 'sanitized variable in PHP helper must stay suppressed');
+});
