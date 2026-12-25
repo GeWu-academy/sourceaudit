@@ -77,3 +77,10 @@ test('direct source arguments propagate, but constant calls do not create traced
   const safe = "<?php\nfunction run($cmd) { system($cmd); }\nrun('date');";
   assert.equal(high(safe).length, 0);
 });
+
+test('method calls and ambiguous definitions do not taint unrelated free functions', () => {
+  const code = "<?php\nfunction run($cmd) { system($cmd); }\nclass Thing { static function run($cmd) { } }\n$input = $_GET['cmd'];\nThing::run($input);";
+  assert.equal(high(code).filter(f => f.cat === 'rce').length, 0);
+  assert.equal(high("<?php\nclass Thing {\nstatic function run($cmd) { system($cmd); }\n}\n$input = $_GET['cmd'];\nrun($input);").filter(f => f.cat === 'rce').length, 0);
+});
+
