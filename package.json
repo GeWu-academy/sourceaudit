@@ -1,7 +1,7 @@
 {
   "name": "sourceaudit",
   "version": "1.2.0",
-  "description": "源码审计 CLI、Node API 与忆涟千言 MCP 插件：跨行污点分析，331 条规则 / 26 类漏洞 / 8 种语言，支持目录、文件、ZIP 与代码片段",
+  "description": "源码审计 CLI、Node API 与 stdio MCP 服务：跨行与轻量跨文件污点分析，365 条规则（上游 331 + 扩展 34）/ 26 类漏洞 / 8 种语言，支持目录、文件、ZIP 与代码片段",
   "keywords": [
     "awd",
     "awdp",

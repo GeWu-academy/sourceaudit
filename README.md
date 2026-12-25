@@ -8,7 +8,7 @@
 
 **本地源码审计工具，提供 CLI、Node.js API 和 stdio MCP 服务。** 支持目录、单文件、ZIP 和代码片段，返回问题位置、污点来源与修复建议，可用于代码复核、AWD/AWDP 源码检查和 CI。
 
-- **331 条规则**：66 条污点来源、212 条危险调用、53 条静态特征，覆盖 26 类问题。
+- **365 条规则**（上游 331 条 + 扩展 34 条）：79 条污点来源、227 条危险调用、59 条静态特征，覆盖 26 类问题，并附带 MyBatis XML 扫描与外挂 `--rules` JSON 规则包。
 - **8 种语言**：PHP、Java/JSP、Go、Python、Node.js/TypeScript、Ruby、ASP/ASPX、C#。
 - **零 npm 依赖**，Node.js ≥ 18；扫描不联网、不执行目标代码。
 - 输出文本或 JSON，支持筛选、排除、进度、取消和 CI 退出码。
@@ -35,7 +35,9 @@
 
 | 方面 | 行为 |
 | --- | --- |
-| 污点传播 | 按语句顺序处理覆盖赋值、别名和常见函数作用域；合并条件分支并保留循环迭代的数据流 |
+| 污点传播 | 按语句顺序处理覆盖赋值、别名和常见函数作用域；合并条件分支、保留循环迭代数据流，并支持 JS/TS 对象/数组解构与 Python 元组拆包 |
+| 跨文件与护栏 | 纯 JS 两阶段跨文件污点摘要（PHP/Node/Python/Go，最多 3 跳，块注释剥离 + 显式导入优先）；内置 MyBatis `${}` XML、不完整回环黑名单（Node/Python/Go）、`postMessage` 源校验 |
+| 扩展与降噪 | 支持 `--rules` 加载声明式 JSON 规则包；针对大仓收紧 `new URL()`、安全 argv 调用、短状态哨兵 token 与方法名碰撞等误报 |
 | 多目标扫描 | 重复、重叠目标只分析一次；不同目标的同名文件保留可区分的位置 |
 | ZIP | 先筛选、后逐条读取和解压；无法处理的源码条目进入诊断，不再静默记为扫描完成 |
 | 排除规则 | 修复 `**/` 零层匹配与 `?` 单层匹配；目录和 ZIP 共用父目录排除语义 |
@@ -184,7 +186,7 @@ JSON 报告示意如下，路径、耗时和源码内容以实际扫描为准：
 
 `files` 是成功分析的文件数；`skipped` 不展开统计被整目录排除的子文件。本地问题包含 `absolute_path` 和 `target`；ZIP 问题包含 `archive_path` 与 `archive_entry`。单目标通常显示相对文件名，多目标显示可区分的完整路径。
 
-`rule` 区分结果类型：`awdpplus` 表示追踪到污点来源，`awdpplus-static` 表示静态特征命中，`awdpplus-lowconf` 表示未追踪到来源。三者都需要结合实际代码上下文判断。
+`rule` 区分结果来源：`awdpplus` 表示同文件追踪到污点来源，`awdpplus-static` 表示静态特征命中，`awdpplus-lowconf` 表示未追踪到来源，`sourceaudit-crossfile` 表示跨文件污点链，`sourceaudit-mybatis-xml` 表示 MyBatis Mapper `${}` 拼接，`sourceaudit-ext` 表示结构化扩展检查（如 `postMessage` 缺少 `origin` 校验），`sourceaudit-guard-audit` 表示不完整回环/本地地址黑名单，`custom:<id>` 表示通过 `--rules` 加载的自定义规则。以上结果都需要结合实际代码上下文判断。
 
 | 退出码 | 含义 |
 | --- | --- |
@@ -235,6 +237,29 @@ main().catch(error => { console.error(error); process.exitCode = 1; });
 command: /absolute/path/to/node
 args: ["/absolute/path/to/sourceaudit/bin/sourceaudit-mcp.js"]
 ```
+
+常见客户端配置示例（按实际路径替换）：
+
+```json
+{
+  "mcpServers": {
+    "sourceaudit": {
+      "command": "/absolute/path/to/node",
+      "args": ["/absolute/path/to/sourceaudit/bin/sourceaudit-mcp.js"]
+    }
+  }
+}
+```
+
+Codex (`~/.codex/config.toml`)：
+
+```toml
+[mcp_servers.sourceaudit]
+command = "/absolute/path/to/node"
+args = ["/absolute/path/to/sourceaudit/bin/sourceaudit-mcp.js"]
+```
+
+注：当前 MCP 工具集尚未暴露 CLI 的 `--rules` 外挂 JSON 规则参数，如需自定义规则包请使用 CLI。
 
 Windows 使用对应的 `node.exe` 路径。服务通过 stdin/stdout 交换 JSON-RPC，stdout 不输出普通日志；扫描结果在 `structuredContent` 和兼容的 `content[0].text` 中返回。支持协商 2025-11-25、2025-06-18、2025-03-26、2024-11-05。
 
@@ -314,7 +339,7 @@ node test/run.js --json  # 语料与 CLI 冒烟的机器可读结果
 | `modern` | 17 | 新框架与语法场景 |
 | `adversarial` | 14 | 对抗写法达到高危及以上；另有 1 个已知盲区 |
 
-1.2.0 本机验证：Windows Node 18、Node 24 均通过上述语料、CLI 冒烟和 35 项集成测试；后续分析器改动以当前 CI 结果为准。测试覆盖顺序赋值、作用域、循环传播、ZIP 跳过与诊断、分页、真实 stdio 调用、进度取消和插件打包。测试集通过不代表所有源码都能正确分类。
+当前版本验证：上述语料、CLI 冒烟和 **66 项集成测试**全部通过；仓库源码自扫（`--fail-on low`）为 0 发现。测试覆盖顺序赋值、解构/元组拆包、作用域、循环传播、跨文件污点链与块注释剥离、MyBatis XML、回环黑名单护栏、ZIP 跳过与诊断、分页、真实 stdio 调用、进度取消和插件打包。测试集通过不代表所有源码都能正确分类。
 
 仓库 CI 配置 Windows/Ubuntu × Node 18/20/22，并检查源码自扫与上游引擎指纹；实际执行状态以 PR 的 Checks 为准。
 
@@ -343,8 +368,9 @@ $data = file_get_contents($path);
 ## 10. 能力边界
 
 - 只做静态分析，不执行目标代码，不验证运行期可利用性。
-- 使用轻量语义分析，非完整 AST 或控制流图；循环传播最多 8 轮。复杂闭包、动态调用、特殊多行语法可能需要人工核实。
-- 仅对同文件具名函数的简单、顶层调用传播参数污点；不做跨文件数据流，不自动识别任意自定义框架封装。
+- 使用轻量行级语义分析，非完整 AST/CFG 或类型系统；循环传播最多 8 轮。跨行解构、复杂闭包、对象字段级敏感流、动态反射与业务越权（IDOR/鉴权缺失）仍需人工核实。
+- 跨文件数据流覆盖 PHP、Node.js/TS、Python、Go 的具名顶层函数两阶段摘要（最多 3 跳）：显式 `import`/`require`/`include`/`from ... import` 边支持跨目录；无显式导入边时 Node/Python 不跨文件猜测，Go/PHP 仅在同目录（Go 同 `package`）唯一定义时回退。
+- 大型单仓中的构建/发布脚本把 `process.env` / `process.argv` 传入 `spawn`/`execFileSync` 时可能产生较高严重度提示，需结合是否为远程可达入口判断。
 - 不支持 Rust 语义审计。扫描忆涟千言前端的结果不能代表其 Rust 后端。
 - JavaScript 动态键赋值在目标明确为 `{}` 时会对可控键报高危；明确为数组或无原型对象时不报。无类型信息时 `obj[k] = v` 与 `arr[i] = x` 难以区分，仅产生低置信提示，对应样本仍不计分。
 - 取消在文件之间生效；单文件同步分析或正在进行的一次解压需先结束。
@@ -359,7 +385,10 @@ sourceaudit/
 │   └── sourceaudit-mcp.js      # stdio 服务入口
 ├── lib/
 │   ├── engine.js              # 上游引擎加载与规则统计
-│   ├── flow.js                # 顺序、作用域和循环传播
+│   ├── flow.js                # 顺序、解构/元组、作用域和循环传播
+│   ├── rules.js               # 扩展规则包（331→365）、MyBatis XML、护栏与降噪
+│   ├── crossfile.js           # 两阶段跨文件污点摘要与块注释剥离
+│   ├── custom-rules.js        # --rules 声明式 JSON 规则加载与校验
 │   ├── scanner.js             # 路径与代码扫描 API
 │   ├── zip-reader.js          # ZIP 枚举及按需解压
 │   ├── reports.js             # 会话报告、分页和释放
@@ -369,8 +398,10 @@ sourceaudit/
 ├── scripts/
 │   ├── sync-engine.js         # 上游规则同步
 │   └── package-yilian.js      # 插件与本机 MCP 配置生成
+├── docs/
+│   ├── custom-rules.example.json
+│   └── yilian-integration.md  # 忆涟千言接入说明
 ├── test/                      # 语料与集成测试
-├── docs/yilian-integration.md # 忆涟千言接入说明
 └── package.json
 ```
 
