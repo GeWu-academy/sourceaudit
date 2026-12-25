@@ -150,3 +150,54 @@ test('env var name constants are not flagged as hardcoded secrets', () => {
   const secrets = scanCode(pyCode, { lang: 'python', lowconf: false }).findings.filter(f => f.cat === 'secret');
   assert.deepEqual(secrets.map(f => f.line), [3, 4]);
 });
+
+test('JS/TS object and array destructuring propagate and clear taint accurately', () => {
+  const objCode = [
+    'function handle(req) {',
+    "  const { cmd, host: h = 'safe', nested: { inner }, ...rest } = req.query;",
+    '  exec(cmd);',
+    '  exec(h);',
+    '  exec(inner);',
+    '  exec(rest);',
+    '}'
+  ].join('\n');
+  const objHits = high(objCode, 'node').filter(f => f.cat === 'rce');
+  assert.deepEqual(objHits.map(f => f.line), [3, 4, 5, 6]);
+  assert.ok(objHits.every(f => f.source?.line === 2));
+
+  const arrCode = [
+    'function handle(req) {',
+    "  const [first, , third] = [req.query.a, 'x', 'fixed'];",
+    '  exec(first);',
+    '  exec(third);',
+    '}'
+  ].join('\n');
+  assert.deepEqual(high(arrCode, 'node').filter(f => f.cat === 'rce').map(f => f.line), [3]);
+
+  const bareKill = [
+    'let cmd = req.query.cmd;',
+    "const { cmd: safeCmd } = { cmd: 'fixed', other: req.query.o };",
+    'exec(safeCmd);',
+    'exec(cmd);'
+  ].join('\n');
+  assert.deepEqual(high(bareKill, 'node').filter(f => f.cat === 'rce').map(f => f.line), [4]);
+
+  const safeLiteral = "const { a } = { a: 'fixed' };\nexec(a);";
+  assert.equal(scanCode(safeLiteral, { lang: 'node', lowconf: true }).findings.filter(f => f.cat === 'rce').length, 0);
+});
+
+test('Python tuple unpacking propagates per position and whole-tuple taint', () => {
+  const perPos = [
+    "host, port = request.args.get('h'), 80",
+    'os.system(host)',
+    'os.system(port)'
+  ].join('\n');
+  assert.deepEqual(high(perPos, 'python').filter(f => f.cat === 'rce').map(f => f.line), [2]);
+
+  const whole = [
+    "pair = request.args.get('p')",
+    'a, b = pair',
+    'os.system(b)'
+  ].join('\n');
+  assert.deepEqual(high(whole, 'python').filter(f => f.cat === 'rce').map(f => f.line), [3]);
+});

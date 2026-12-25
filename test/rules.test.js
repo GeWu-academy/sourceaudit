@@ -201,3 +201,24 @@ test('Issue #5: new URL() module resolution, safe argv spawn/execFile, convert/e
   const secretHits = scanCode(secretNoise, { lang: 'node', lowconf: false }).findings.filter(f => f.cat === 'secret');
   assert.deepEqual(secretHits.map(f => f.line), [7]);
 });
+
+test('PR #8 precision: import.meta.url href, sentinel status tokens, non-window message events, and spawn declarations', () => {
+  const code = [
+    "import { spawn } from 'node:child_process';",
+    "const modHref = new URL('../fixtures/host.mjs', import.meta.url).href;",
+    'spawn(process.execPath, [modHref]);',
+    "const responses = [{ token: 'PWSH_OK', code: 0 }, { token: 'PWSH_FAIL', code: 7 }];",
+    "socket.addEventListener('message', (event) => { handle(event.data); });",
+    "worker.addEventListener('message', (event) => { handle(event.data); });",
+    'class Term {',
+    '  private async spawn(req) { return this.spawn(req.body.id); }',
+    '}'
+  ].join('\n');
+  assert.equal(scanCode(code, { lang: 'node', lowconf: false }).findings.length, 0);
+
+  // Real window message listener without origin check and real non-import.meta.url href stay flagged.
+  const realPM = "window.addEventListener('message', (e) => { eval(e.data); });";
+  assert.ok(scanCode(realPM, { lang: 'node', lowconf: false }).findings.some(f => f.rule === 'sourceaudit-ext' && f.cat === 'xss'));
+  const realHref = "const u = new URL(input).href;\nfetch(u);";
+  assert.ok(scanCode(realHref, { lang: 'node', lowconf: false }).findings.some(f => f.cat === 'ssrf' && f.sev === 'high'));
+});

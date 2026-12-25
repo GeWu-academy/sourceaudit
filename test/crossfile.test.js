@@ -93,3 +93,45 @@ test('declarative --rules loads external JSON rule packs and validates schema', 
   const badRes = spawnSync(process.execPath, [bin, sample, '--rules', badRule], { encoding: 'utf8' });
   assert.equal(badRes.status, 2);
 });
+
+test('cross-file analysis ignores block comments and avoids non-imported cross-package collisions', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sourceaudit-strict-cross-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  fs.mkdirSync(path.join(dir, 'pkgA'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'pkgB'), { recursive: true });
+
+  // Unrelated TS packages with globally unique function name and NO import edge + JSDoc mention
+  fs.writeFileSync(path.join(dir, 'pkgA/worker.ts'), "export function launchWorker(arg) {\n  return spawn(arg);\n}\n");
+  fs.writeFileSync(path.join(dir, 'pkgB/resolve.ts'), "/**\n * mentions launchWorker(a) inside docs with process.env\n */\nexport function ok() { return 1; }\n");
+  fs.writeFileSync(path.join(dir, 'pkgB/caller.ts'), "const x = process.env.VAL;\nlaunchWorker(x);\n");
+
+  // Unrelated Go packages in different directories must not link
+  fs.writeFileSync(path.join(dir, 'pkgA/sql.go'), "package a\nfunc uniqueQuery(db *sql.DB, q string) {\n  db.Query(\"SELECT * FROM t WHERE x=\" + q)\n}\n");
+  fs.writeFileSync(path.join(dir, 'pkgB/api.go'), "package b\nfunc api(c *gin.Context, db *sql.DB) {\n  uniqueQuery(db, c.Query(\"q\"))\n}\n");
+
+  // Node helper that destructures its parameter + caller with destructuring and explicit import
+  fs.mkdirSync(path.join(dir, 'app'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'app/sink.js'), "export function runObjHelper(opts) {\n  const { cmd } = opts;\n  return exec(cmd);\n}\n");
+  fs.writeFileSync(path.join(dir, 'app/entry.js'), "import { runObjHelper } from './sink.js';\nexport function route(req) {\n  const { payload } = req.query;\n  runObjHelper(payload);\n}\n");
+
+  const report = await scanPaths([dir]);
+  const cross = report.findings.filter(f => f.rule === 'sourceaudit-crossfile');
+  assert.ok(!cross.some(f => f.file === 'pkgA/worker.ts'), 'non-imported TS files must not cross-link');
+  assert.ok(!cross.some(f => f.file === 'pkgA/sql.go'), 'cross-directory Go packages must not cross-link');
+  assert.ok(cross.some(f => f.file === 'app/sink.js' && f.source.file === 'app/entry.js' && f.source.line === 3 && f.cat === 'rce'));
+});
+
+test('incomplete loopback denylist rule covers Python and Go while sparing hardened checks', () => {
+  const pyBad = "def check(host):\n    if host in ('localhost', '127.0.0.1', '::1'):\n        raise ValueError('blocked')\n";
+  assert.equal(scanCode(pyBad, { lang: 'python', lowconf: false }).findings.filter(f => f.rule === 'sourceaudit-guard-audit').length, 1);
+
+  const pySafe = "import ipaddress\ndef check(host):\n    if ipaddress.ip_address(host).is_loopback:\n        raise ValueError('blocked')\n";
+  assert.equal(scanCode(pySafe, { lang: 'python', lowconf: false }).findings.filter(f => f.rule === 'sourceaudit-guard-audit').length, 0);
+
+  const goBad = "package main\nfunc isBlocked(host string) bool {\n  switch host {\n  case \"localhost\", \"127.0.0.1\":\n    return true\n  }\n  return false\n}\n";
+  assert.equal(scanCode(goBad, { lang: 'go', lowconf: false }).findings.filter(f => f.rule === 'sourceaudit-guard-audit').length, 1);
+
+  const goSafe = "package main\nfunc isBlocked(host string) bool {\n  ip := net.ParseIP(host)\n  if ip != nil && ip.IsLoopback() { return true }\n  switch host {\n  case \"localhost\", \"127.0.0.1\":\n    return true\n  }\n  return false\n}\n";
+  assert.equal(scanCode(goSafe, { lang: 'go', lowconf: false }).findings.filter(f => f.rule === 'sourceaudit-guard-audit').length, 0);
+});
