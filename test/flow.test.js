@@ -88,3 +88,8 @@ test('shadowed target declarations do not turn safe maps into high-severity find
   const code = 'const key = req.body.key;\nconst target = Object.create(null);\nfunction other() {\n  const target = {};\n}\ntarget[key] = 1;';
   assert.equal(high(code, 'node').filter(f => f.cat === 'prototype').length, 0);
 });
+
+test('bracketed PHP namespace can propagate calls into its free functions', () => {
+  const code = "<?php\nnamespace App {\nfunction run($cmd) { system($cmd); }\n$input = $_GET['cmd'];\nrun($input);\n}";
+  assert.ok(high(code).some(f => f.cat === 'rce' && f.source?.line === 4));
+});
