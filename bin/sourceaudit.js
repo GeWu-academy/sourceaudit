@@ -33,6 +33,7 @@ sourceaudit · 源码漏洞审计
   -c, --cat <类别>           只看指定漏洞类别，逗号分隔（rce,sqli,xss,...）
   -l, --lang <语言>          只扫指定语言：php|java|go|python|node|ruby|asp|csharp
       --exclude <glob>       排除路径，可重复，如 --exclude 'tests/*'
+      --rules <路径>         加载外挂 JSON 规则文件或目录（可重复）
       --vendor               不跳过 vendor/node_modules/dist 等第三方目录（默认跳过）
       --no-lowconf           不输出「未追到污点来源」的低置信提示
       --fail-on <级别>       出现该级别及以上问题时退出码为 1（默认 high，设 none 关闭）
@@ -61,7 +62,7 @@ sourceaudit · 源码漏洞审计
 function parseArgs(argv) {
   const a = {
     targets: [], format: 'text', minSev: 'low', cats: null, lang: null,
-    exclude: [], vendor: false, lowconf: true, failOn: 'high',
+    exclude: [], rules: [], vendor: false, lowconf: true, failOn: 'high',
     engine: DEFAULT_ENGINE, listRules: false, out: null, quiet: false, color: null
   };
   const need = (i, name) => {
@@ -79,6 +80,7 @@ function parseArgs(argv) {
       case '-c': case '--cat': a.cats = need(i, v).split(',').map(s => s.trim()).filter(Boolean); i++; break;
       case '-l': case '--lang': a.lang = need(i, v); i++; break;
       case '--exclude': a.exclude.push(need(i, v)); i++; break;
+      case '--rules': a.rules.push(need(i, v)); i++; break;
       case '--vendor': a.vendor = true; break;
       case '--no-lowconf': a.lowconf = false; break;
       case '--fail-on': a.failOn = need(i, v); i++; break;
@@ -130,8 +132,12 @@ function renderText(findings, meta, paint) {
     L.push(`  ${' '.repeat(9)}${paint(BOLD, f.name)}`);
     if (f.code) L.push(paint(DIM, `  ${' '.repeat(9)}│ ${f.code.slice(0, 140)}`));
     if (f.source) {
-      L.push(paint(DIM, `  ${' '.repeat(9)}└ 污点来源 L${f.source.line} ${f.source.label}` +
+      const srcLoc = f.source.file ? `${f.source.file}:L${f.source.line}` : `L${f.source.line}`;
+      L.push(paint(DIM, `  ${' '.repeat(9)}└ 污点来源 ${srcLoc} ${f.source.label}` +
         (f.source.code ? ` · ${f.source.code.slice(0, 70)}` : '')));
+    }
+    if (f.callsite) {
+      L.push(paint(DIM, `  ${' '.repeat(9)}└ 跨文件调用 ${f.callsite.file}:L${f.callsite.line} · ${f.callsite.code.slice(0, 70)}`));
     }
     if (f.fix) L.push(`  ${' '.repeat(9)}└ 修复：${f.fix}`);
     if (f.rule === 'awdpplus-lowconf') L.push(paint(DIM, `  ${' '.repeat(9)}└ 低置信：未追溯到输入来源，需结合上下文核实`));

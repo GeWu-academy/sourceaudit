@@ -33,7 +33,7 @@
   },
   "scripts": {
     "test": "node test/run.js && npm run test:integration",
-    "test:integration": "node --test test/integration.test.js test/mcp.test.js test/package.test.js test/scanner.test.js test/flow.test.js test/rules.test.js test/zip.test.js test/mcp-session.test.js",
+    "test:integration": "node --test test/integration.test.js test/mcp.test.js test/package.test.js test/scanner.test.js test/flow.test.js test/rules.test.js test/crossfile.test.js test/zip.test.js test/mcp-session.test.js",
     "mcp": "node bin/sourceaudit-mcp.js",
     "package:yilian": "node scripts/package-yilian.js",
     "test:verbose": "node test/run.js -v",

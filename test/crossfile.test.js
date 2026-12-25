@@ -1,0 +1,95 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { scanPaths, scanCode } = require('../lib/scanner');
+
+const bin = path.resolve(__dirname, '../bin/sourceaudit.js');
+
+test('cross-file taint traces PHP, Node, Python, and Go calls and replaces lowconf warnings', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sourceaudit-cross-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  fs.writeFileSync(path.join(dir, 'cross_helper.php'), "<?php\nfunction run_query_helper($conn, $input) {\n  return mysqli_query($conn, \"SELECT * FROM items WHERE k='\" . $input . \"'\");\n}\n");
+  fs.writeFileSync(path.join(dir, 'cross_entry.php'), "<?php\nrequire_once 'cross_helper.php';\n$k = $_GET['k'];\nrun_query_helper($conn, $k);\n");
+
+  fs.writeFileSync(path.join(dir, 'helper.js'), "export function execUserCmd(cmd) {\n  return exec(cmd);\n}\n");
+  fs.writeFileSync(path.join(dir, 'entry.js'), "import { execUserCmd } from './helper.js';\nfunction handler(req) {\n  const c = req.query.c;\n  execUserCmd(c);\n}\n");
+
+  fs.writeFileSync(path.join(dir, 'py_sink.py'), "def run_shell_job(payload):\n    import os\n    os.system(payload)\n");
+  fs.writeFileSync(path.join(dir, 'py_entry.py'), "from py_sink import run_shell_job\ndef route():\n    x = request.args.get('x')\n    run_shell_job(x)\n");
+
+  fs.writeFileSync(path.join(dir, 'db_wrap.go'), "package main\nfunc runRawSQL(db *sql.DB, q string) {\n  db.Query(\"SELECT * FROM t WHERE a=\" + q)\n}\n");
+  fs.writeFileSync(path.join(dir, 'handler.go'), "package main\nfunc api(c *gin.Context, db *sql.DB) {\n  v := c.Query(\"v\")\n  runRawSQL(db, v)\n}\n");
+
+  const report = await scanPaths([dir]);
+  const cross = report.findings.filter(f => f.rule === 'sourceaudit-crossfile');
+  assert.ok(cross.some(f => f.file === 'cross_helper.php' && f.cat === 'sqli' && f.sev === 'critical' && f.source.file === 'cross_entry.php' && f.callsite.line === 4));
+  assert.ok(cross.some(f => f.file === 'helper.js' && f.cat === 'rce' && f.sev === 'critical' && f.source.file === 'entry.js'));
+  assert.ok(cross.some(f => f.file === 'py_sink.py' && f.cat === 'rce' && f.sev === 'critical' && f.source.file === 'py_entry.py'));
+  assert.ok(cross.some(f => f.file === 'db_wrap.go' && f.cat === 'sqli' && f.sev === 'critical' && f.source.file === 'handler.go'));
+  // Replaced low-confidence duplicate on cross_helper.php:3
+  assert.ok(!report.findings.some(f => f.file === 'cross_helper.php' && f.line === 3 && f.rule === 'awdpplus-lowconf'));
+});
+
+test('cross-file taint propagates across two hops (entry -> mid -> sink)', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sourceaudit-hop-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  fs.writeFileSync(path.join(dir, 'dao.php'), "<?php\nfunction dao_fetch($conn, $sql) {\n  return mysqli_query($conn, $sql);\n}\n");
+  fs.writeFileSync(path.join(dir, 'svc.php'), "<?php\nrequire_once 'dao.php';\nfunction svc_fetch($conn, $q) {\n  return dao_fetch($conn, $q);\n}\n");
+  fs.writeFileSync(path.join(dir, 'ctrl.php'), "<?php\nrequire_once 'svc.php';\n$id = $_POST['id'];\nsvc_fetch($conn, $id);\n");
+
+  const report = await scanPaths([dir]);
+  assert.ok(report.findings.some(f => f.rule === 'sourceaudit-crossfile' && f.file === 'dao.php' && f.source.file === 'ctrl.php' && f.cat === 'sqli' && f.sev === 'critical'));
+});
+
+test('incomplete loopback denylist rule flags denylist bypasses but not strict allowlists', () => {
+  const denyFn = [
+    'function isApplicationHost(url) {',
+    '  const host = new URL(hostUrl());',
+    "  return url.port === host.port && (url.hostname === host.hostname || ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname));",
+    '}'
+  ].join('\n');
+  const denyHits = scanCode(denyFn, { lang: 'node', lowconf: false }).findings.filter(f => f.rule === 'sourceaudit-guard-audit');
+  assert.equal(denyHits.length, 1);
+  assert.equal(denyHits[0].cat, 'ssrf');
+
+  const safeHardened = [
+    'function isApplicationHost(url) {',
+    '  const h = url.hostname.replace(/\\.$/, "");',
+    "  if (h === '0.0.0.0' || h.endsWith('.localhost') || /^::ffff:/.test(h)) return true;",
+    "  return ['localhost', '127.0.0.1', '[::1]'].includes(h);",
+    '}'
+  ].join('\n');
+  assert.equal(scanCode(safeHardened, { lang: 'node', lowconf: false }).findings.filter(f => f.rule === 'sourceaudit-guard-audit').length, 0);
+
+  const allowList = [
+    'function check(url) {',
+    "  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);",
+    "  if (!(url.protocol === 'https:' || (loopback && url.protocol === 'http:'))) throw new Error('blocked');",
+    '}'
+  ].join('\n');
+  assert.equal(scanCode(allowList, { lang: 'node', lowconf: false }).findings.filter(f => f.rule === 'sourceaudit-guard-audit').length, 0);
+});
+
+test('declarative --rules loads external JSON rule packs and validates schema', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sourceaudit-custom-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sample = path.join(dir, 'app.py');
+  fs.writeFileSync(sample, 'dangerous_eval_wrapper(user_input)\n');
+  const rulesFile = path.resolve(__dirname, '../docs/custom-rules.example.json');
+
+  const res = spawnSync(process.execPath, [bin, sample, '--rules', rulesFile, '-f', 'json', '--fail-on', 'none'], { encoding: 'utf8' });
+  assert.equal(res.status, 0, res.stderr);
+  const report = JSON.parse(res.stdout);
+  assert.ok(report.findings.some(f => f.rule === 'custom:demo-custom-eval' && f.sev === 'high' && f.cat === 'rce'));
+
+  const badRule = path.join(dir, 'bad.json');
+  fs.writeFileSync(badRule, JSON.stringify({ rules: [{ id: 'bad', pattern: '(', sev: 'high', cat: 'rce' }] }));
+  const badRes = spawnSync(process.execPath, [bin, sample, '--rules', badRule], { encoding: 'utf8' });
+  assert.equal(badRes.status, 2);
+});
