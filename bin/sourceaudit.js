@@ -170,6 +170,10 @@ function renderRules(engine) {
   L.push(paintLine('  ' + '─'.repeat(44)));
   L.push(`  ${pad('合计', 12)}${pad(String(ns), 10)}${pad(String(nk), 10)}${P.length}` +
     `     = ${ns + nk + P.length} 条`);
+  if (engine.__extraRules) {
+    const ext = engine.__extraRules;
+    L.push(`  含扩展策略包：污点来源 +${ext.sources} / 危险函数 +${ext.sinks} / 静态特征 +${ext.patterns}（另内置 MyBatis Mapper XML \${} 扫描）`);
+  }
   L.push('');
   L.push('  注：静态特征多为多语言共用，按语言分列之和会大于总数。');
   L.push(`  漏洞类别 ${Object.keys(engine.CAT_LABEL).length} 类`);
