@@ -84,3 +84,7 @@ test('method calls and ambiguous definitions do not taint unrelated free functio
   assert.equal(high("<?php\nclass Thing {\nstatic function run($cmd) { system($cmd); }\n}\n$input = $_GET['cmd'];\nrun($input);").filter(f => f.cat === 'rce').length, 0);
 });
 
+test('shadowed target declarations do not turn safe maps into high-severity findings', () => {
+  const code = 'const key = req.body.key;\nconst target = Object.create(null);\nfunction other() {\n  const target = {};\n}\ntarget[key] = 1;';
+  assert.equal(high(code, 'node').filter(f => f.cat === 'prototype').length, 0);
+});
