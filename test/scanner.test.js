@@ -60,3 +60,32 @@ test('scanning yields progress and cancellation preserves completed work', async
   assert.equal(report.summary.critical, 2);
   assert.ok(updates.length >= 2);
 });
+test('minified and release-bundled JS files are skipped in directory and ZIP scans unless vendor is enabled', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sourceaudit-bundle-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const vuln = 'const c = req.query.c; exec(c);\n';
+  const bigMin = 'const x = "' + 'a'.repeat(70000) + '"; const c = req.query.c; exec(c);';
+  const minFile = path.join(dir, 'app.min.js');
+  fs.writeFileSync(minFile, vuln);
+  fs.writeFileSync(path.join(dir, 'bundle.cjs'), bigMin);
+  fs.writeFileSync(path.join(dir, 'app.cjs'), vuln);
+  fs.mkdirSync(path.join(dir, 'yarn/releases'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'yarn/releases/yarn-4.0.0.cjs'), vuln);
+
+  const dirReport = await scanPaths([dir]);
+  assert.equal(dirReport.files, 1);
+  assert.equal(dirReport.findings[0].file, 'app.cjs');
+
+  const withVendor = await scanPaths([dir], { vendor: true });
+  assert.equal(withVendor.files, 4);
+
+  const explicit = await scanPaths([minFile]);
+  assert.equal(explicit.files, 1);
+  assert.equal(explicit.findings[0].cat, 'rce');
+
+  const archive = path.join(dir, 'site.zip');
+  fs.writeFileSync(archive, zip([['app.cjs', Buffer.from(vuln)], ['app.min.js', Buffer.from(vuln)], ['bundle.cjs', Buffer.from(bigMin)]]));
+  const zipReport = await scanPaths([archive]);
+  assert.equal(zipReport.files, 1);
+  assert.equal(zipReport.findings[0].archive_entry, 'app.cjs');
+});

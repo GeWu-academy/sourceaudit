@@ -120,7 +120,8 @@ sourceaudit -f json --fail-on none -- -example.php
 ## 4. 扫描范围与排除规则
 
 - 按后缀识别支持的源码。JavaScript、TypeScript、JSX、TSX 使用 `node` 语言规则。
-- 默认跳过 `node_modules`、`vendor`、`.git`、`dist`、`build`、`target`、`.idea`、`.vscode`、`__pycache__`、`bower_components`、`.next`、`coverage` 目录；`--vendor` 可包含这些目录。
+- 默认跳过 `node_modules`、`vendor`、`.git`、`dist`、`build`、`target`、`.idea`、`.vscode`、`__pycache__`、`bower_components`、`.next`、`coverage`、`.venv`、`venv`、`.tox`、`site-packages`、`dist-packages` 目录，以及目录/ZIP 中的 `*.min.js/mjs/cjs`、Yarn 发布包和单行超长的打包 JS 文件；`--vendor` 可包含这些内容（显式传入单文件时仍会扫描）。
+- 扩展规则包（`lib/rules.js`）在不修改上游引擎指纹的前提下，补充 Spring Boot / FastAPI / aiohttp / Echo / Fiber / Chi / Hono / ASP.NET Core 入口、现代 ORM/表达式/TLS/postMessage 规则、**MyBatis Mapper XML `${}` 扫描**，并移除 `serialVersionUID`、裸 `urlparse`/`new URL()` 等误静音净化器。
 - 跳过非源码后缀、单文件大于 3 MiB 的内容以及解码后包含 NUL 的二进制内容。
 - ZIP 内容不解压到磁盘。支持 Store 和 Deflate；不支持的源码压缩方式、加密条目等会产生诊断。ZIP64 不受支持。
 - ZIP 在解压前应用路径、语言、文件大小等筛选，被排除的条目无需解压。

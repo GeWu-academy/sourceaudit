@@ -45,7 +45,10 @@ test('path and pasted-code tools report the same real taint chain', () => {
     assert.equal(report.findings[0].source.line, 2);
     assert.match(report.findings[0].fix, /预处理/);
   }
-  assert.equal(JSON.parse(replies[3].result.content[0].text).sum, 331);
+  const rules = JSON.parse(replies[3].result.content[0].text);
+  assert.equal(rules.upstream_sum, 331);
+  assert.ok(rules.sum > 331);
+  assert.ok(rules.extended.sources > 0 && rules.extended.sinks > 0 && rules.extended.patterns > 0);
 });
 test('scan errors are tool errors, with diagnostics preserved', () => {
   const replies = session([init, initialized,
