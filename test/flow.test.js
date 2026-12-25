@@ -109,3 +109,8 @@ test('PHP namespaces keep call sites and same-named functions separate', () => {
   const separate = "<?php\nnamespace A {\nfunction run($cmd) { system($cmd); }\n$a = $_GET['x'];\nrun($a);\n}\nnamespace B {\nfunction run($cmd) { system($cmd); }\n$b = $_GET['y'];\nrun($b);\n}";
   assert.deepEqual(high(separate).filter(f => f.cat === 'rce').map(f => f.source?.line), [4, 9]);
 });
+
+test('dollar-prefixed object methods do not taint unrelated free functions', () => {
+  const code = 'function run(cmd) { exec(cmd); }\nconst input = req.query.cmd;\nobj.$run(input);';
+  assert.equal(high(code, 'node').filter(f => f.cat === 'rce').length, 0);
+});
