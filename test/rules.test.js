@@ -154,3 +154,50 @@ test('Python virtualenv directories are skipped by default unless vendor is enab
   const withVendor = await scanPaths([dir], { vendor: true });
   assert.equal(withVendor.files, 2);
 });
+
+test('Issue #5: new URL() module resolution, safe argv spawn/execFile, convert/execute collisions, and TS/i18n secrets', () => {
+  const urlAndArgv = [
+    "import { execFileSync, spawn } from 'node:child_process';",
+    "const worker = fileURLToPath(new URL('./worker.cjs', import.meta.url));",
+    "execFileSync('git', ['rev-parse', 'HEAD'], { env: process.env });",
+    "spawn(process.execPath, [worker, process.argv[2]]);",
+    "fetch(new URL('/health', baseUrl));"
+  ].join('\n');
+  assert.equal(scanCode(urlAndArgv, { lang: 'node', lowconf: false }).findings.length, 0);
+
+  // Real HTTP-tainted searchParams, shell: true, and sh -c MUST still be flagged.
+  const realURL = "const target = new URL(input).searchParams.get('url');\nfetch(target);";
+  assert.ok(scanCode(realURL, { lang: 'node', lowconf: false }).findings.some(f => f.cat === 'ssrf' && f.sev === 'high'));
+  const realShell = "spawn('git', [process.argv[2]], { shell: true });";
+  assert.ok(scanCode(realShell, { lang: 'node', lowconf: false }).findings.some(f => f.cat === 'rce' && f.sev === 'critical'));
+  const realSh = "execFile('sh', ['-c', 'ping ' + process.argv[2]]);";
+  assert.ok(scanCode(realSh, { lang: 'node', lowconf: false }).findings.some(f => f.cat === 'rce' && f.sev === 'critical'));
+
+  // Word/method collisions: convert() and this.execute()/commands.execute()
+  const collisions = [
+    "function handle(request) {",
+    "  const x = convert(request.body.x, 'width');",
+    "  this.execute(request.method, request.params);",
+    "  this.ctx.remote.commands.execute(request.body.id);",
+    "  return x;",
+    "}"
+  ].join('\n');
+  assert.equal(scanCode(collisions, { lang: 'node', lowconf: false }).findings.length, 0);
+
+  // Real DB execute with SQL keyword MUST still be flagged.
+  const realSQL = "async function q(req) { return db.execute('SELECT * FROM u WHERE id=' + req.query.id); }";
+  assert.ok(scanCode(realSQL, { lang: 'node', lowconf: false }).findings.some(f => f.cat === 'sqli' && f.sev === 'critical'));
+
+  // TS/i18n/SQLite/placeholder secret noise vs mixed line holding a real credential
+  const secretNoise = [
+    "export type ApiKeyHeader = 'authorization' | 'x-api-key';",
+    "const labels = { welcomeApiKey: 'APIキーを追加', apiKeySet: '已配置密钥。', tokenPlaceholder: '{url}?token=xxx' };",
+    "const cfg = { secretIdEnvName: 'DOWNLOAD_PROD_COS_SECRET_ID', tokenize: 'unicode61' };",
+    "const env = { DEEPSEEK_API_KEY: 'synthetic-benchmark-key' };",
+    "const USED_TOKENS = '{{usedTokens}}';",
+    "const meta = { secretField: 'App-Secret', token_type: 'Bearer' };",
+    "const REAL_MIXED = { DEEPSEEK_API_KEY: 'synthetic-benchmark-key', prod_secret: 'RealProdPass987654321' };"
+  ].join('\n');
+  const secretHits = scanCode(secretNoise, { lang: 'node', lowconf: false }).findings.filter(f => f.cat === 'secret');
+  assert.deepEqual(secretHits.map(f => f.line), [7]);
+});
