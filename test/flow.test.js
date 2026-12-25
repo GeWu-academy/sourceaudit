@@ -102,3 +102,10 @@ test('compact operators still allow free-function calls without matching methods
   assert.equal(high(definition + 'Thing::run($input);').filter(f => f.cat === 'rce').length, 0);
   assert.equal(high(definition + '$thing->run($input);').filter(f => f.cat === 'rce').length, 0);
 });
+
+test('PHP namespaces keep call sites and same-named functions separate', () => {
+  const globalCall = "<?php\nnamespace App {\nfunction run($cmd) { system($cmd); }\n$input = $_GET['cmd'];\n\\run($input);\n}";
+  assert.equal(high(globalCall).filter(f => f.cat === 'rce').length, 0);
+  const separate = "<?php\nnamespace A {\nfunction run($cmd) { system($cmd); }\n$a = $_GET['x'];\nrun($a);\n}\nnamespace B {\nfunction run($cmd) { system($cmd); }\n$b = $_GET['y'];\nrun($b);\n}";
+  assert.deepEqual(high(separate).filter(f => f.cat === 'rce').map(f => f.source?.line), [4, 9]);
+});
