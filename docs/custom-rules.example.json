@@ -1,0 +1,14 @@
+{
+  "rules": [
+    {
+      "id": "demo-custom-eval",
+      "lang": ["node", "python"],
+      "cat": "rce",
+      "sev": "high",
+      "name": "自定义危险执行包装函数",
+      "pattern": "\\bdangerous_eval_wrapper\\s*\\(",
+      "flags": "g",
+      "fix": "替换为白名单解析或参数化执行"
+    }
+  ]
+}

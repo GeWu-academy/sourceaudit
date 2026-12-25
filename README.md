@@ -99,6 +99,7 @@ sourceaudit <目录|文件|ZIP> [更多路径...] [选项]
 | `-c, --cat <类别>` | 全部 | 逗号分隔，例如 `rce,sqli,xss` |
 | `-l, --lang <语言>` | 自动识别 | `php`、`java`、`go`、`python`、`node`、`ruby`、`asp`、`csharp` |
 | `--exclude <glob>` | 无 | 排除相对路径，可重复 |
+| `--rules <路径>` | 无 | 加载外挂声明式 JSON 规则文件或目录，可重复（示例见 `docs/custom-rules.example.json`） |
 | `--vendor` | 关闭 | 包含默认跳过的第三方或构建目录 |
 | `--no-lowconf` | 关闭 | 不输出未追溯到污点来源的低置信提示 |
 | `--fail-on <级别\|none>` | `high` | 达到阈值时退出码 1，`none` 关闭命中阈值 |
