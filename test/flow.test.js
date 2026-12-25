@@ -93,3 +93,12 @@ test('bracketed PHP namespace can propagate calls into its free functions', () =
   const code = "<?php\nnamespace App {\nfunction run($cmd) { system($cmd); }\n$input = $_GET['cmd'];\nrun($input);\n}";
   assert.ok(high(code).some(f => f.cat === 'rce' && f.source?.line === 4));
 });
+
+test('compact operators still allow free-function calls without matching methods', () => {
+  const definition = "<?php\nfunction run($cmd) { system($cmd); }\n$input = $_GET['cmd'];\n";
+  for (const expression of ['$flag ? 1 :run($input)', "['key'=>run($input)]", '$flag>run($input)']) {
+    assert.ok(high(definition + '$result = ' + expression + ';').some(f => f.cat === 'rce' && f.source?.line === 3), expression);
+  }
+  assert.equal(high(definition + 'Thing::run($input);').filter(f => f.cat === 'rce').length, 0);
+  assert.equal(high(definition + '$thing->run($input);').filter(f => f.cat === 'rce').length, 0);
+});
