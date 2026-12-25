@@ -114,3 +114,39 @@ test('dollar-prefixed object methods do not taint unrelated free functions', () 
   const code = 'function run(cmd) { exec(cmd); }\nconst input = req.query.cmd;\nobj.$run(input);';
   assert.equal(high(code, 'node').filter(f => f.cat === 'rce').length, 0);
 });
+
+test('Go HTTP context Query and syscall.Exec are not misclassified as SQLi', () => {
+  const ginCode = [
+    'package main',
+    'func handler(c *gin.Context) {',
+    '  id := c.Query("id")',
+    '  k := c.Query(name)',
+    '  c.String(200, id + k)',
+    '}',
+    'func realSQL(db *sql.DB, id string) {',
+    '  db.Query("SELECT * FROM users WHERE id=" + id)',
+    '}',
+    'func sameNameDB(c *sql.DB, q string) {',
+    '  c.Query(q)',
+    '}',
+    'func mixed(c *gin.Context, db *sql.DB) {',
+    '  db.Query(c.Query("q"))',
+    '}',
+    'func execProc(path string, argv []string) {',
+    '  syscall.Exec(path, argv, os.Environ())',
+    '}'
+  ].join('\n');
+  const sqli = scanCode(ginCode, { lang: 'go', lowconf: true }).findings.filter(f => f.cat === 'sqli');
+  assert.deepEqual(sqli.map(f => f.line).sort((a, b) => a - b), [8, 11, 14]);
+});
+
+test('env var name constants are not flagged as hardcoded secrets', () => {
+  const pyCode = [
+    'FLASK_SERVER_SECRET_KEY_ENV_VAR = "MLFLOW_FLASK_SERVER_SECRET_KEY"',
+    'SECRETS_CACHE_TTL_ENV_VAR = "MLFLOW_SERVER_SECRETS_CACHE_TTL"',
+    'REAL_SECRET_KEY = "MY_REAL_STATIC_SECRET"',
+    'API_KEY_ENV_VAR = "sk-live-real-secret-value"'
+  ].join('\n');
+  const secrets = scanCode(pyCode, { lang: 'python', lowconf: false }).findings.filter(f => f.cat === 'secret');
+  assert.deepEqual(secrets.map(f => f.line), [3, 4]);
+});

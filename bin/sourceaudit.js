@@ -182,6 +182,10 @@ function paintLine(s) { return s; }
 /* ------------------------------------------------------------------ 主流程 */
 
 async function main() {
+  process.stdout.on('error', err => {
+    if (err && err.code === 'EPIPE') process.exit(0);
+    throw err;
+  });
   const opts = parseArgs(process.argv.slice(2));
 
   if (opts.help) { console.log(HELP); return 0; }

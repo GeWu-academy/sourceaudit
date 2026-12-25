@@ -94,11 +94,38 @@ test('CLI SIGINT returns a cancelled report and exit code 130', t => {
   const { zip } = require('../scripts/package-yilian');
   const code = fs.readFileSync(sample);
   fs.writeFileSync(archive, zip(Array.from({ length: 300 }, (_, i) => [`f${i}.php`, code])));
-  const script = "process.argv = [process.execPath, process.argv[1], process.argv[2], '-f', 'json']; setTimeout(() => process.emit('SIGINT'), 60); require(process.argv[1]);";
+  // Trigger SIGINT deterministically from onProgress inside the real CLI run to avoid timer races.
+  const script = [
+    "const path = require('path');",
+    "const scannerPath = path.join(path.dirname(process.argv[1]), '..', 'lib', 'scanner.js');",
+    "const scanner = require(scannerPath);",
+    "const orig = scanner.scanPaths;",
+    "scanner.scanPaths = (targets, opts = {}) => orig(targets, { ...opts, onProgress(u) { if (u.files === 5) process.emit('SIGINT'); return opts.onProgress?.(u); } });",
+    "process.argv = [process.execPath, process.argv[1], process.argv[2], '-f', 'json'];",
+    "require(process.argv[1]);"
+  ].join('\n');
   const result = spawnSync(process.execPath, ['-e', script, bin, archive], { encoding: 'utf8', timeout: 10000 });
   assert.equal(result.status, 130, result.stderr);
   const r = JSON.parse(result.stdout);
   assert.equal(r.status, 'cancelled');
   assert.ok(r.files < 300);
   assert.match(result.stderr, /已取消/);
+});
+test('CLI exits cleanly on EPIPE when stdout closes early', t => {
+  const root = fixture(t);
+  const code = fs.readFileSync(sample);
+  for (let i = 0; i < 40; i++) fs.writeFileSync(path.join(root, `f${i}.php`), code);
+  const script = [
+    "const { spawn } = require('child_process');",
+    "const child = spawn(process.execPath, [process.argv[1], process.argv[2], '--no-color', '--fail-on', 'none'], { stdio: ['ignore', 'pipe', 'pipe'] });",
+    "let err = '';",
+    "child.stderr.on('data', d => err += d);",
+    "child.stdout.once('data', () => child.stdout.destroy());",
+    "child.on('close', code => { process.stdout.write(JSON.stringify({ code, err })); });"
+  ].join('\n');
+  const res = spawnSync(process.execPath, ['-e', script, bin, root], { encoding: 'utf8', timeout: 10000 });
+  assert.equal(res.status, 0, res.stderr);
+  const out = JSON.parse(res.stdout);
+  assert.equal(out.code, 0, out.err);
+  assert.equal(out.err, '');
 });
